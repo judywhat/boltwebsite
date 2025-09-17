@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions for security
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isEmailVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+    
+    function isValidUserData() {
+      return request.resource.data.keys().hasAll(['uid', 'email', 'displayName']) &&
+             request.resource.data.uid == request.auth.uid &&
+             request.resource.data.email == request.auth.token.email;
+    }
+    
+    function isValidUpdate() {
+      // Only allow updates to specific fields
+      let allowedFields = ['displayName', 'bio', 'aiPreferences', 'updatedAt'];
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedFields);
+    }
+    
+    // User profile documents
+    match /users/{userId} {
+      // Read: User can only read their own profile and must be authenticated with verified email
+      allow read: if isAuthenticated() && isEmailVerified() && isOwner(userId);
+      
+      // Create: User can create their own profile during registration
+      allow create: if isAuthenticated() && 
+                       isOwner(userId) && 
+                       isValidUserData() &&
+                       // Ensure required fields are present
+                       request.resource.data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']);
+      
+      // Update: User can update their own profile with verified email
+      allow update: if isAuthenticated() && 
+                       isEmailVerified() && 
+                       isOwner(userId) && 
+                       isValidUpdate() &&
+                       // Prevent changing immutable fields
+                       request.resource.data.uid == resource.data.uid &&
+                       request.resource.data.email == resource.data.email &&
+                       request.resource.data.createdAt == resource.data.createdAt;
+      
+      // Delete: Users cannot delete their profiles (admin only operation)
+      allow delete: if false;
+    }
+    
+    // Session data (for therapy sessions)
+    match /sessions/{sessionId} {
+      // Users can only access their own sessions
+      allow read, write: if isAuthenticated() && 
+                            isEmailVerified() && 
+                            resource.data.userId == request.auth.uid;
+      
+      allow create: if isAuthenticated() && 
+                       isEmailVerified() && 
+                       request.resource.data.userId == request.auth.uid;
+    }
+    
+    // AI preferences and session history
+    match /userPreferences/{userId} {
+      allow read, write: if isAuthenticated() && 
+                            isEmailVerified() && 
+                            isOwner(userId);
+    }
+    
+    // Deny all other access
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
